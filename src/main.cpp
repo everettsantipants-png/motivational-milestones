@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <limits>
 #include <random>
@@ -68,7 +69,7 @@ namespace {
 
     // Label look and placement.
     constexpr float LABEL_BASE_SCALE      = 0.45f; // starting scale before fit-to-screen
-    constexpr float MAX_WIDTH_FRACTION    = 0.65f; // of screen width
+    constexpr float MAX_WIDTH_FRACTION    = 0.60f; // of screen width
     constexpr float MAX_HEIGHT_FRACTION   = 0.22f; // of screen height
     constexpr float GAP_BELOW_BAR         = 6.f;   // gap between bar and label
     constexpr float FALLBACK_TOP_OFFSET   = 28.f;  // label top edge from screen top if no bar
@@ -143,6 +144,44 @@ namespace {
 
         log::warn("{} not found in resources, using built-in {}", CUSTOM_SOUND_FILE, FALLBACK_SOUND);
         return FALLBACK_SOUND;
+    }
+
+    // Splits `text` into lines so that, drawn at `worldScale`, no line is wider
+    // than `maxWidth` (screen units). We measure with the real bigFont instead
+    // of trusting CCLabelBMFont::setWidth, whose wrapping/size reporting can be
+    // unreliable. The temporary labels are autoreleased, so nothing leaks.
+    // A single word wider than maxWidth stays on its own line; the shrink step
+    // in showNotification() then scales the whole block down to fit.
+    std::string wrapText(std::string const& text, float worldScale, float maxWidth) {
+        std::vector<std::string> words;
+        std::string current;
+        for (char c : text) {
+            if (c == ' ') {
+                if (!current.empty()) { words.push_back(current); current.clear(); }
+            } else {
+                current.push_back(c);
+            }
+        }
+        if (!current.empty()) words.push_back(current);
+
+        auto fits = [&](std::string const& line) {
+            auto* tmp = CCLabelBMFont::create(line.c_str(), "bigFont.fnt");
+            return tmp->getContentSize().width * worldScale <= maxWidth;
+        };
+
+        std::string result;
+        std::string line;
+        for (auto const& word : words) {
+            std::string const candidate = line.empty() ? word : line + " " + word;
+            if (!line.empty() && !fits(candidate)) {
+                result += (result.empty() ? std::string() : std::string("\n")) + line;
+                line = word;
+            } else {
+                line = candidate;
+            }
+        }
+        if (!line.empty()) result += (result.empty() ? std::string() : std::string("\n")) + line;
+        return result;
     }
 
 } // namespace
@@ -367,20 +406,30 @@ class $modify(MilestonePlayLayer, PlayLayer) {
         float const maxWidth  = win.width  * MAX_WIDTH_FRACTION;
         float const maxHeight = win.height * MAX_HEIGHT_FRACTION;
 
+        // The parent (UILayer) may itself be scaled. All sizes below are computed
+        // in SCREEN units (worldScale), then converted to this node's local scale.
+        auto const origin = parent->convertToWorldSpace(ccp(0.f, 0.f));
+        auto const unitX  = parent->convertToWorldSpace(ccp(1.f, 0.f));
+        float parentScale = std::abs(unitX.x - origin.x);
+        if (parentScale < 0.0001f) parentScale = 1.f;
+
+        // Wrap the quote ourselves into lines that fit the width budget.
+        float worldScale = LABEL_BASE_SCALE;
+        std::string const wrapped = wrapText(text, worldScale, maxWidth);
+
         // Game font, golden color. Labels are not touch targets, so this never
         // blocks gameplay input.
-        auto* label = CCLabelBMFont::create(text.c_str(), "bigFont.fnt");
+        auto* label = CCLabelBMFont::create(wrapped.c_str(), "bigFont.fnt");
         label->setID("milestone-label"_spr);
         label->setColor(ccc3(255, 215, 0));
         label->setAlignment(kCCTextAlignmentCenter);
-        label->setWidth(maxWidth / LABEL_BASE_SCALE); // word-wrap long quotes
-        label->setAnchorPoint({ 0.5f, 1.f });         // top-center anchored under the bar
+        label->setAnchorPoint({ 0.5f, 1.f }); // top-center anchored under the bar
 
-        // Shrink if the wrapped text is still too wide or too tall.
-        float scale = LABEL_BASE_SCALE;
+        // Shrink if the wrapped block is still too wide or too tall.
         auto const size = label->getContentSize();
-        if (size.width  * scale > maxWidth)  scale = maxWidth / size.width;
-        if (size.height * scale > maxHeight) scale = std::min(scale, maxHeight / size.height);
+        if (size.width  * worldScale > maxWidth)  worldScale = maxWidth / size.width;
+        if (size.height * worldScale > maxHeight) worldScale = std::min(worldScale, maxHeight / size.height);
+        float const scale = worldScale / parentScale; // local scale to apply
 
         label->setPosition(this->computeNotificationPosition(parent, win));
         parent->addChild(label, LABEL_Z_ORDER);
