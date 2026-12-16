@@ -24,11 +24,9 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
-#include <filesystem>
 #include <limits>
 #include <random>
 #include <string>
-#include <system_error>
 #include <vector>
 
 using namespace geode::prelude;
@@ -130,19 +128,19 @@ namespace {
 
     // Finds the sound to play: the bundled PopSFX.mp3 if it exists, else a
     // built-in GD sound so the mod is never silent by accident.
+    // NOTE (Geode 6): Mod::getResourcesDir() returns an asp::fs::Path, NOT a
+    // std::filesystem::path, so we use its own exists()/string() functions.
+    // VERSION RISK: if a future Geode changes this type again, this is the
+    // function to adjust.
     std::string resolveSoundPath() {
-        std::error_code ec;
-        auto const dir = Mod::get()->getResourcesDir();
+        auto dir = Mod::get()->getResourcesDir();
         // Two candidate locations, since packaging layout can differ slightly.
-        std::filesystem::path const candidates[] = {
-            dir / CUSTOM_SOUND_FILE,
-            dir / "resources" / CUSTOM_SOUND_FILE,
-        };
-        for (auto const& candidate : candidates) {
-            if (std::filesystem::exists(candidate, ec)) {
-                return geode::utils::string::pathToString(candidate);
-            }
-        }
+        asp::fs::Path candidate = dir / CUSTOM_SOUND_FILE;
+        if (candidate.exists()) return candidate.string();
+
+        asp::fs::Path nested = dir / "resources" / CUSTOM_SOUND_FILE;
+        if (nested.exists()) return nested.string();
+
         log::warn("{} not found in resources, using built-in {}", CUSTOM_SOUND_FILE, FALLBACK_SOUND);
         return FALLBACK_SOUND;
     }
